@@ -78,7 +78,8 @@ The stable `:latest` image follows published releases. The version tag (for
 example, `:1.3.1`) selects a specific pipeline version. For a byte-for-byte
 pin, use the `@sha256:…` image reference in the
 [GitHub release notes](https://github.com/EmilyLiepold/kcwidrp-docker/releases).
-The `:main` tag is still built by the normal branch workflow.
+The `:main` tag is for branch builds and may lag automated releases.
+The old minor-version alias is not updated by the release workflow.
 
 The [upstream sync workflow](.github/workflows/sync-upstream.yml) checks Keck's
 latest stable GitHub release daily. It installs KCWI DRP from the exact commit
