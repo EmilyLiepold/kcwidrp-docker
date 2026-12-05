@@ -88,6 +88,23 @@ updates the wrapper pin and publishes the GitHub release and GHCR tags. The
 image version follows the GitHub tag even if Python package metadata lags it. A manual run defaults to
 check-only. These smoke tests do not run a science reduction.
 
+### Rolling upstream build (`:edge`)
+
+```bash
+docker pull ghcr.io/emilyliepold/kcwidrp-docker:edge
+```
+
+The [edge workflow](.github/workflows/build-edge.yml) checks the tip of Keck's
+default branch daily, without waiting for a release. It pins the source to the
+exact commit and only advances `:edge` after CLI and PNG-export checks pass on
+AMD64 and ARM64. If the build or checks fail, the last tested edge image remains
+available. The workflow never changes `:latest` or the stable version tags.
+
+Edge can contain unreleased changes. For a repeatable reduction, use the
+`docker pull ...@sha256:...` command in the successful workflow run's summary
+rather than the rolling tag. The summary also links to the upstream source
+commit. Neither build runs a full science reduction.
+
 ## Building Locally
 
 ```bash

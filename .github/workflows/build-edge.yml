@@ -1,0 +1,136 @@
+name: Build upstream KCWI edge image
+
+on:
+  schedule:
+    - cron: '23 15 * * *'
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/build-edge.yml
+      - Dockerfile
+      - run_kcwi.sh
+      - patch_*.py
+      - scripts/kcwi_edge.py
+      - scripts/smoke_kcwi.py
+  workflow_dispatch:
+    inputs:
+      rebuild:
+        description: Rebuild even when the source and wrapper commits have not changed
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kcwidrp-edge-image
+  cancel-in-progress: false
+
+jobs:
+  edge:
+    if: github.repository == 'EmilyLiepold/kcwidrp-docker' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/emilyliepold/kcwidrp-docker
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Resolve the upstream default branch and check the published image
+        id: source
+        env:
+          FORCE_REBUILD: ${{ inputs.rebuild || false }}
+        run: |
+          set -euo pipefail
+          sha=$(git ls-remote --exit-code https://github.com/Keck-DataReductionPipelines/KCWI_DRP.git HEAD | cut -f1)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Upstream default-branch commit: $sha"
+          if [[ "$FORCE_REBUILD" != true ]]; then
+            state=$(python3 scripts/kcwi_edge.py "$sha" "$GITHUB_SHA")
+            if [[ "$state" == current ]]; then
+              echo "The published edge image already matches."
+              echo "current=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+        if: steps.source.outputs.current != 'true'
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        if: steps.source.outputs.current != 'true'
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        if: steps.source.outputs.current != 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Stage the image by digest without changing any tag
+        if: steps.source.outputs.current != 'true'
+        id: build
+        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          build-args: |
+            KCWI_TAG=edge
+            KCWI_COMMIT=${{ steps.source.outputs.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/EmilyLiepold/kcwidrp-docker
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=kcwi-edge
+          cache-to: type=gha,scope=kcwi-edge,mode=max
+
+      - name: Smoke-test the exact image on both architectures
+        if: steps.source.outputs.current != 'true'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          UPSTREAM_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          image="$IMAGE@$DIGEST"
+          for arch in amd64 arm64; do
+            platform="linux/$arch"
+            docker pull --platform "$platform" "$image"
+            test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$GITHUB_SHA"
+            test "$(docker image inspect --format '{{index .Config.Labels "io.github.emilyliepold.kcwidrp.upstream-revision"}}' "$image")" = "$UPSTREAM_SHA"
+            timeout 300 docker run --rm -i --platform "$platform" "$image" \
+              python - "$arch" "$UPSTREAM_SHA" < scripts/smoke_kcwi.py |
+              tee /tmp/kcwi-edge-smoke.log
+            grep -q 'Bokeh server is ready' /tmp/kcwi-edge-smoke.log
+            timeout 300 docker run --rm --platform "$platform" "$image" reduce_kcwi --help |
+              tee /tmp/kcwi-edge-help.log
+            grep -qi '^usage:' /tmp/kcwi-edge-help.log
+          done
+
+      - name: Publish only the rolling edge tag
+        if: steps.source.outputs.current != 'true'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          UPSTREAM_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          # Never promote from an older wrapper checkout after main advances.
+          test "$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          docker buildx imagetools create --tag "$IMAGE:edge" "$IMAGE@$DIGEST"
+          # Give the registry a moment to expose the tag to anonymous pulls.
+          state=
+          for attempt in 1 2 3 4 5; do
+            if state=$(python3 scripts/kcwi_edge.py "$UPSTREAM_SHA" "$GITHUB_SHA" "$DIGEST") && [[ "$state" == current ]]; then
+              break
+            fi
+            sleep 3
+          done
+          test "$state" = current
+          {
+            printf 'Upstream source: [`%s`](https://github.com/Keck-DataReductionPipelines/KCWI_DRP/commit/%s)\n\n' "$UPSTREAM_SHA" "$UPSTREAM_SHA"
+            printf 'Immutable pull: `docker pull %s@%s`\n' "$IMAGE" "$DIGEST"
+          } >> "$GITHUB_STEP_SUMMARY"
