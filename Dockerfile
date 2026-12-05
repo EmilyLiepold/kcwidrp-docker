@@ -16,7 +16,7 @@ RUN apt-get update && apt-get install -y \
     && rm -rf /var/lib/apt/lists/*
 
 # 3. Install Geckodriver (Dynamic Architecture)
-ARG GECKO_VER=v0.34.0
+ARG GECKO_VER=v0.36.0
 RUN echo "Fetching Geckodriver for: $TARGETARCH" && \
     if [ "$TARGETARCH" = "amd64" ]; then \
         GECKO_ARCH="linux64"; \
@@ -36,9 +36,12 @@ RUN conda create -n kcwidrp python=3.12 -y
 
 # 5. Install KCWI Pipeline (following official install instructions)
 SHELL ["conda", "run", "-n", "kcwidrp", "/bin/bash", "-c"]
-RUN pip install kcwidrp==1.3.1
-# Pin selenium to 4.9.x which still respects PATH for geckodriver
-RUN pip install "selenium>=4.9,<4.10"
+# Pin the released source commit, not PyPI or a movable Git tag.
+ARG KCWI_TAG=v1.3.2
+ARG KCWI_COMMIT=9be28f5695009b6021788ae3557ca73888624761
+RUN pip install "kcwidrp @ git+https://github.com/Keck-DataReductionPipelines/KCWI_DRP.git@${KCWI_COMMIT}"
+LABEL org.opencontainers.image.version="${KCWI_TAG}" \
+      io.github.emilyliepold.kcwidrp.upstream-revision="${KCWI_COMMIT}"
 
 # Patch get_master_name() in kcwidrp to handle table indexing edge case
 # (tab['filename'][loc] can fail; fall back to tab[loc])
@@ -50,7 +53,7 @@ RUN ln -sf /usr/bin/firefox /opt/conda/envs/kcwidrp/bin/firefox && \
     ln -sf /usr/local/bin/geckodriver /opt/conda/envs/kcwidrp/bin/geckodriver
 
 # 6. Runtime Configuration
-ENV DISPLAY=:99
+ENV DISPLAY=:99 SE_GECKODRIVER=/usr/local/bin/geckodriver
 WORKDIR /data
 COPY run_kcwi.sh /app/run_kcwi.sh
 COPY patch_bokeh_session.py /app/patch_bokeh_session.py

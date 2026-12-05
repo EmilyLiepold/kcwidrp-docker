@@ -2,14 +2,14 @@
 
 A cross-platform Docker container for the [Keck Cosmic Web Imager Data Reduction Pipeline (KCWI DRP)](https://kcwi-drp.readthedocs.io/). Run the pipeline on macOS (Apple Silicon) or Linux without managing local dependencies.
 
-The most recent release packages kcwidrp version 1.3.1.
+This checkout builds upstream KCWI DRP tag v1.3.2.
 
 ## Quick Start
 
 ### Pull the image
 
 ```bash
-docker pull ghcr.io/emilyliepold/kcwidrp-docker:main
+docker pull ghcr.io/emilyliepold/kcwidrp-docker:latest
 ```
 
 ### Run a reduction
@@ -17,7 +17,7 @@ docker pull ghcr.io/emilyliepold/kcwidrp-docker:main
 ```bash
 docker run --rm -it -p 5006:5006 \
   -v /path/to/your/data:/data \
-  ghcr.io/emilyliepold/kcwidrp-docker:main \
+  ghcr.io/emilyliepold/kcwidrp-docker:latest \
   reduce_kcwi -c kcwi.cfg -b -f kb*.fits -g
 ```
 
@@ -32,7 +32,7 @@ Open **http://localhost:5006/?bokeh-session-id=kcwi** in your browser to see int
 ```bash
 docker run --rm -it -p 5006:5006 \
   -v /path/to/your/data:/data \
-  ghcr.io/emilyliepold/kcwidrp-docker:main \
+  ghcr.io/emilyliepold/kcwidrp-docker:latest \
   /bin/bash
 ```
 
@@ -41,7 +41,7 @@ docker run --rm -it -p 5006:5006 \
 ```bash
 docker run --rm -it -p 5006:5006 \
   -v /path/to/your/data:/data \
-  ghcr.io/emilyliepold/kcwidrp-docker:main \
+  ghcr.io/emilyliepold/kcwidrp-docker:latest \
   reduce_kcwi -c kcwi.cfg -b -f kb*.fits -g
 ```
 
@@ -53,7 +53,7 @@ Mount `~/.kcwidrp` to cache calibration files between runs:
 docker run --rm -it -p 5006:5006 \
   -v /path/to/your/data:/data \
   -v ~/.kcwidrp:/root/.kcwidrp \
-  ghcr.io/emilyliepold/kcwidrp-docker:main \
+  ghcr.io/emilyliepold/kcwidrp-docker:latest \
   reduce_kcwi -b -f kb*.fits -g
 ```
 
@@ -62,7 +62,7 @@ docker run --rm -it -p 5006:5006 \
 Add this to your `~/.zshrc` or `~/.bashrc`:
 
 ```bash
-alias kcwi='docker run --rm -it -p 5006:5006 -v "$(pwd)":/data ghcr.io/emilyliepold/kcwidrp-docker:main'
+alias kcwi='docker run --rm -it -p 5006:5006 -v "$(pwd)":/data ghcr.io/emilyliepold/kcwidrp-docker:latest'
 ```
 
 Then simply run:
@@ -71,6 +71,21 @@ Then simply run:
 cd /path/to/your/data
 kcwi reduce_kcwi -c kcwi.cfg -b -f kb*.fits -g
 ```
+
+## Releases
+
+The stable `:latest` image follows published releases. The version tag (for
+example, `:1.3.1`) selects a specific pipeline version. For a byte-for-byte
+pin, use the `@sha256:…` image reference in the
+[GitHub release notes](https://github.com/EmilyLiepold/kcwidrp-docker/releases).
+The `:main` tag is still built by the normal branch workflow.
+
+The [upstream sync workflow](.github/workflows/sync-upstream.yml) checks Keck's
+latest stable GitHub release daily. It installs KCWI DRP from the exact commit
+behind the tag (not from PyPI), builds and smoke-tests AMD64 and ARM64, then
+updates the wrapper pin and publishes the GitHub release and GHCR tags. The
+image version follows the GitHub tag even if Python package metadata lags it. A manual run defaults to
+check-only. These smoke tests do not run a science reduction.
 
 ## Building Locally
 
