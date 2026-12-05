@@ -52,3 +52,4 @@ if bokeh.__version__.startswith("2.4."):
         return webdriver.Firefox(options=options, service=Service(executable_path=geckodriver))
 
     bokeh_webdriver.create_firefox_webdriver = _create_container_firefox
+    bokeh_webdriver.webdriver_control.kind = "firefox"
