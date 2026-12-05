@@ -70,6 +70,8 @@ jobs:
           git fetch origin refs/heads/main:refs/remotes/origin/main --tags
           git switch --detach origin/main
           base=$(git rev-parse HEAD)
+          # Reject stale detection for both new and resumed releases.
+          test "$base" = "$GITHUB_SHA"
           if git show-ref --verify --quiet "refs/tags/$TAG"; then
             # A previous run may have tagged after testing but stopped before publishing.
             git merge-base --is-ancestor "$TAG^{commit}" "$base"
@@ -77,8 +79,6 @@ jobs:
             grep -Fxq "ARG KCWI_TAG=$TAG" Dockerfile
             grep -Fxq "ARG KCWI_COMMIT=$UPSTREAM_SHA" Dockerfile
           else
-            # Refuse to overwrite a code change or downgrade if main advanced since detection.
-            test "$base" = "$GITHUB_SHA"
             python3 scripts/kcwi_release.py --write-pin "$TAG" "$UPSTREAM_SHA"
             if ! git diff --quiet; then
               git -c user.name='github-actions[bot]' \
