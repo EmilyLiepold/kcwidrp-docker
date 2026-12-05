@@ -1,0 +1,197 @@
+name: Sync upstream KCWI release
+
+on:
+  schedule:
+    - cron: '37 14 * * *'
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Check the upstream release without building or publishing
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kcwidrp-upstream-release
+  cancel-in-progress: false
+
+jobs:
+  test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tests -v
+
+  detect:
+    if: github.repository == 'EmilyLiepold/kcwidrp-docker' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.detect.outputs.tag }}
+      commit: ${{ steps.detect.outputs.commit }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Resolve the stable GitHub release to a commit
+        id: detect
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/kcwi_release.py
+
+  publish:
+    needs: detect
+    if: needs.detect.outputs.tag != '' && (github.event_name == 'schedule' || !inputs.dry_run)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+      packages: write
+    env:
+      IMAGE: ghcr.io/emilyliepold/kcwidrp-docker
+      TAG: ${{ needs.detect.outputs.tag }}
+      UPSTREAM_SHA: ${{ needs.detect.outputs.commit }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Prepare the release commit or resume a tagged release
+        id: source
+        run: |
+          set -euo pipefail
+          git fetch origin refs/heads/main:refs/remotes/origin/main --tags
+          git switch --detach origin/main
+          base=$(git rev-parse HEAD)
+          # Reject stale detection for both new and resumed releases.
+          test "$base" = "$GITHUB_SHA"
+          if git show-ref --verify --quiet "refs/tags/$TAG"; then
+            # A previous run may have tagged after testing but stopped before publishing.
+            git merge-base --is-ancestor "$TAG^{commit}" "$base"
+            git switch --detach "$TAG^{commit}"
+            grep -Fxq "ARG KCWI_TAG=$TAG" Dockerfile
+            grep -Fxq "ARG KCWI_COMMIT=$UPSTREAM_SHA" Dockerfile
+          else
+            python3 scripts/kcwi_release.py --write-pin "$TAG" "$UPSTREAM_SHA"
+            if ! git diff --quiet; then
+              git -c user.name='github-actions[bot]' \
+                  -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+                  commit -am "Package KCWI DRP $TAG"
+            fi
+          fi
+          {
+            echo "sha=$(git rev-parse HEAD)"
+            echo "base=$base"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Check for a previously promoted version
+        id: prior
+        run: |
+          set -euo pipefail
+          token=$(curl --fail --silent --show-error --max-time 30 \
+            'https://ghcr.io/token?service=ghcr.io&scope=repository:emilyliepold/kcwidrp-docker:pull' |
+            jq -er .token)
+          headers=$(mktemp)
+          status=$(curl --silent --show-error --max-time 30 --head --dump-header "$headers" \
+            --output /dev/null --write-out '%{http_code}' \
+            -H "Authorization: Bearer $token" \
+            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json' \
+            "https://ghcr.io/v2/emilyliepold/kcwidrp-docker/manifests/${TAG#v}")
+          case "$status" in
+            200)
+              digest=$(awk 'tolower($1) == "docker-content-digest:" {gsub(/\r/, "", $2); print $2}' "$headers")
+              [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+              echo "digest=$digest" >> "$GITHUB_OUTPUT"
+              ;;
+            404) ;;
+            *) echo "::error::Cannot determine whether version tag exists (GHCR HTTP $status)"; exit 1 ;;
+          esac
+
+      - name: Build both architectures and stage by digest only
+        if: steps.prior.outputs.digest == ''
+        id: build
+        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          labels: |
+            org.opencontainers.image.source=https://github.com/EmilyLiepold/kcwidrp-docker
+            org.opencontainers.image.revision=${{ steps.source.outputs.sha }}
+            org.opencontainers.image.version=${{ env.TAG }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Test the exact image on both architectures
+        env:
+          DIGEST: ${{ steps.prior.outputs.digest || steps.build.outputs.digest }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          image="$IMAGE@$DIGEST"
+          for arch in amd64 arm64; do
+            platform="linux/$arch"
+            docker pull --platform "$platform" "$image"
+            test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$SOURCE_SHA"
+            timeout 300 docker run --rm -i --platform "$platform" "$image" \
+              python - "$arch" "$UPSTREAM_SHA" < scripts/smoke_kcwi.py |
+              tee /tmp/kcwi-version.log
+            grep -q 'Bokeh server is ready' /tmp/kcwi-version.log
+            timeout 300 docker run --rm --platform "$platform" "$image" reduce_kcwi --help |
+              tee /tmp/kcwi-help.log
+            grep -qi '^usage:' /tmp/kcwi-help.log
+          done
+
+      - name: Tag the tested source and publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ steps.prior.outputs.digest || steps.build.outputs.digest }}
+          PREVIOUS_DIGEST: ${{ steps.prior.outputs.digest }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          BASE: ${{ steps.source.outputs.base }}
+        run: |
+          set -euo pipefail
+          git fetch origin refs/heads/main:refs/remotes/origin/main --tags
+          test "$(git rev-parse origin/main)" = "$BASE"
+          gh auth setup-git
+          if ! git show-ref --verify --quiet "refs/tags/$TAG"; then
+            # Never force-push or release from a stale checkout.
+            git push --atomic origin "$SOURCE_SHA:refs/heads/main" "$SOURCE_SHA:refs/tags/$TAG"
+            git fetch origin "refs/tags/$TAG:refs/tags/$TAG"
+          fi
+          test "$(git rev-parse "$TAG^{commit}")" = "$SOURCE_SHA"
+          if [[ -z "$PREVIOUS_DIGEST" ]]; then
+            docker buildx imagetools create --tag "$IMAGE:${TAG#v}" "$IMAGE@$DIGEST"
+          fi
+          # Update the rolling releases alias only after the exact version is available.
+          docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
+          cat > /tmp/kcwi-release.md <<EOF
+          Packages [KCWI DRP $TAG](https://github.com/Keck-DataReductionPipelines/KCWI_DRP/releases/tag/$TAG).
+          Upstream source commit: $UPSTREAM_SHA
+
+          Smoke-tested on linux/amd64 and linux/arm64. The image version follows the
+          upstream GitHub tag; Python package metadata can lag that tag.
+
+          Version tag:
+          \`docker pull $IMAGE:${TAG#v}\`
+
+          Immutable image pin:
+          \`docker pull $IMAGE@$DIGEST\`
+          EOF
+          gh release create "$TAG" --verify-tag --latest --title "KCWI_DRP $TAG" --notes-file /tmp/kcwi-release.md
